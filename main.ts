@@ -16,7 +16,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardDiagnostics, boardIssue, buildRadar, dataScript, parseSnapshot, type BoardRow } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -127,7 +127,40 @@ for (const name of shots) {
 // The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
+const diag = boardDiagnostics(board, snapshot);
+
+const verify = process.argv.includes('--verify');
+if (verify) {
+  const written = JSON.parse(readFileSync(join(out, 'board.json'), 'utf8')) as { rows: BoardRow[] };
+  const fresh = buildRadar(snapshot).board;
+  const problems: string[] = [];
+  if (written.rows.length !== fresh.length) problems.push(`board.json holds ${written.rows.length} rows while the recompute holds ${fresh.length}`);
+  const rowsToCheck = Math.min(written.rows.length, fresh.length);
+  for (let i = 0; i < rowsToCheck; i++) {
+    const onDisk = written.rows[i]!;
+    const recomputed = fresh[i]!;
+    if (onDisk.slug !== recomputed.slug || onDisk.rank !== recomputed.rank) {
+      problems.push(`row ${i + 1} is ${onDisk.slug} at rank ${onDisk.rank} on disk and ${recomputed.slug} at rank ${recomputed.rank} recomputed`);
+    }
+    if (onDisk.implied_value_usd !== recomputed.implied_value_usd) {
+      problems.push(`row ${i + 1} ${onDisk.slug} is worth $${onDisk.implied_value_usd} on disk and $${recomputed.implied_value_usd} recomputed`);
+    }
+    if (JSON.stringify(onDisk.farm_steps) !== JSON.stringify(recomputed.farm_steps)) {
+      problems.push(`row ${i + 1} ${onDisk.slug} has different farm steps on disk and recomputed`);
+    }
+  }
+  const writtenIssue = boardIssue(written.rows, snapshot);
+  if (writtenIssue !== null) problems.push(`the written board fails the gate: ${writtenIssue}`);
+  process.stdout.write(`token radar: verify checked ${fresh.length} rows against the written board: ${problems.length} mismatch${problems.length === 1 ? '' : 'es'}\n`);
+  process.stdout.write(`token radar: verify diagnostics: ${diag.rows} rows, ${diag.categories.length} categories, median $${diag.median_implied_value_usd ?? 0}, watchlist ${diag.watchlist_covered}/${diag.watchlist_size}, steps ${diag.min_farm_steps}..${diag.max_farm_steps}\n`);
+  if (problems.length > 0) {
+    for (const problem of problems) process.stderr.write(`token radar: verify mismatch: ${problem}\n`);
+    process.exit(1);
+  }
+}
+
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dash.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
+process.stdout.write(`token radar: diagnostics: ${diag.rows} rows in ${diag.categories.length} categories, median implied value $${diag.median_implied_value_usd ?? 0}, watchlist ${diag.watchlist_covered} of ${diag.watchlist_size}, farm steps ${diag.min_farm_steps} to ${diag.max_farm_steps}\n`);

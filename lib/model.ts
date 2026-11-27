@@ -608,6 +608,47 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   return null;
 }
 
+/** What one board looks like from above: how many rows each category holds, the middle implied value, how much of the watchlist the board covers, and the shortest and longest farm plans. */
+export interface BoardDiagnostics {
+  rows: number;
+  categories: { category: string; rows: number }[];
+  median_implied_value_usd: number | null;
+  watchlist_covered: number;
+  watchlist_size: number;
+  min_farm_steps: number;
+  max_farm_steps: number;
+}
+
+/** Summarise a board for the --verify report and the run summary: category counts, the middle implied value, watchlist coverage, and the farm-step spread. */
+export function boardDiagnostics(board: BoardRow[], snapshot: Snapshot): BoardDiagnostics {
+  const perCategory = new Map<string, number>();
+  const values: number[] = [];
+  let fewest = Number.POSITIVE_INFINITY;
+  let most = 0;
+  let covered = 0;
+  const wanted = new Set(snapshot.watchlist);
+  for (const row of board) {
+    const label = row.category ?? 'Other';
+    perCategory.set(label, (perCategory.get(label) ?? 0) + 1);
+    values.push(row.implied_value_usd);
+    if (row.farm_steps.length < fewest) fewest = row.farm_steps.length;
+    if (row.farm_steps.length > most) most = row.farm_steps.length;
+    if (wanted.has(row.slug)) covered += 1;
+  }
+  const categories = [...perCategory.entries()]
+    .map(([category, rows]) => ({ category, rows }))
+    .sort((a, b) => b.rows - a.rows || a.category.localeCompare(b.category));
+  return {
+    rows: board.length,
+    categories,
+    median_implied_value_usd: median(values),
+    watchlist_covered: covered,
+    watchlist_size: wanted.size,
+    min_farm_steps: board.length === 0 ? 0 : fewest,
+    max_farm_steps: most,
+  };
+}
+
 /** A compact data.js: the dashboard's whole dataset as one script, no fetch and no network. */
 export function dataScript(radar: RadarData): string {
   return `window.RADAR=${JSON.stringify(radar)};\n`;
